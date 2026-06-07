@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CONTROL DE GASTOS - MABEL</title>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+
+<style>
+:root{
+--bg:#f4f4f4;--card:#fff;--text:#222;--accent:#4f46e5;--border:#ddd;
+}
+.dark{
+--bg:#121212;--card:#1e1e1e;--text:#f5f5f5;--accent:#818cf8;--border:#333;
+}
+*{box-sizing:border-box}
+body{font-family:Arial,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:20px;transition:all.2s}
+.card{background:var(--card);padding:20px;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.1)}
+h1{margin:0 0 15px 0}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:15px}
+table{width:100%;border-collapse:collapse;margin-top:10px}
+th,td{border:1px solid var(--border);padding:10px;text-align:left}
+th{background:var(--accent);color:#fff;position:sticky;top:0}
+button{padding:8px 12px;border:none;border-radius:6px;cursor:pointer;background:var(--accent);color:#fff}
+button:hover{opacity:.9}
+.btn-danger{background:#ef4444}
+.btn-secondary{background:#6b7280}
+input[type="text"],input[type="file"]{padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--card);color:var(--text)}
+#stats{margin:10px 0;font-weight:bold}
+.table-wrap{overflow:auto;max-height:60vh}
+</style>
+</head>
+<body>
+
+<div class="card">
+<h1>CONTROL DE GASTOS - MABEL</h1>
+
+<div class="controls">
+<button onclick="toggleTheme()">🌙/☀ Tema</button>
+<input type="file" id="excelFile" accept=".xlsx,.xls,.csv">
+<button onclick="exportarExcel()">Exportar Respaldo</button>
+<input type="text" id="buscar" placeholder="Buscar..." onkeyup="renderTable()">
+<button onclick="agregarRegistro()">+ Agregar</button>
+<button class="btn-danger" onclick="limpiarTodo()">Borrar Todo</button>
+</div>
+
+<h3 id="stats"></h3>
+
+<div class="table-wrap">
+<table id="tabla">
+<thead><tr id="thead-row"></tr></thead>
+<tbody></tbody>
+</table>
+</div>
+</div>
+
+<script>
+let datos = [];
+let columnas = [];
+
+if(localStorage.getItem("inventarioMabel")){
+    const guardado = JSON.parse(localStorage.getItem("inventarioMabel"));
+    datos = guardado.datos || [];
+    columnas = guardado.columnas || [];
+}
+
+document.getElementById("excelFile").addEventListener("change", e => {
+    const file = e.target.files[0];
+    if(!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+        try {
+            const workbook = XLSX.read(evt.target.result, {type: "binary"});
+            const sheet = workbook.Sheets[workbook.SheetNames[0]];
+            // header:1 nos da arrays, luego armamos objetos con la fila 0 como encabezados
+            const json = XLSX.utils.sheet_to_json(sheet, {defval: ""});
+
+            if(json.length === 0) {
+                Swal.fire("Vacío", "El Excel no tiene datos", "warning");
+                return;
+            }
+
+            datos = json;
+            columnas = Object.keys(json[0]); // Tomamos los encabezados del Excel
+
+            guardar();
+            renderHeaders();
+            renderTable();
+            Swal.fire("Éxito", `Archivo cargado con ${columnas.length} columnas y ${datos.length} filas`, "success");
+        } catch(err) {
+            Swal.fire("Error", "No se pudo leer el archivo: " + err.message, "error");
+        }
+    };
+    reader.readAsBinaryString(file);
+});
+
+function guardar(){
+    localStorage.setItem("inventarioMabel", JSON.stringify({datos, columnas}));
+    actualizarStats();
+}
+
+function renderHeaders(){
+    const thead = document.getElementById("thead-row");
+    if(columnas.length === 0) {
+        thead.innerHTML = "<th>No hay datos</th>";
+        return;
+    }
+    thead.innerHTML = columnas.map(col => `<th>${col}</th>`).join('') + '<th>Acciones</th>';
+}
+
+function renderTable(){
+    const filtro = document.getElementById("buscar").value.toLowerCase();
+    const tbody = document.querySelector("#tabla tbody");
+    tbody.innerHTML = "";
+
+    if(columnas.length === 0) {
+        tbody.innerHTML = '<tr><td>Importa un Excel para empezar</td></tr>';
+        return;
+    }
+
+    datos.filter(row => JSON.stringify(row).toLowerCase().includes(filtro))
+   .forEach((item, index) => {
+        let fila = '<tr>';
+        columnas.forEach(col => {
+            fila += `<td>${item[col]?? ''}</td>`;
+        });
+        fila += `
+            <td>
+                <button onclick="editar(${index})">Editar</button>
+                <button class="btn-danger" onclick="eliminarRegistro(${index})">Eliminar</button>
+            </td>
+        </tr>`;
+        tbody.innerHTML += fila;
+    });
+
+    actualizarStats();
+}
+
+function actualizarStats(){
+    let texto = `Total registros: ${datos.length}`;
+
+    // Buscamos columnas que parezcan numéricas para sumar
+    const columnasNumericas = columnas.filter(c =>
+        c.toLowerCase().includes('stock') ||
+        c.toLowerCase().includes('cantidad') ||
+        c.toLowerCase().includes('total') ||
+        c.toLowerCase().includes('precio') ||
+        c.toLowerCase().includes('unidades')
+    );
+
+    columnasNumericas.forEach(col => {
+        const total = datos.reduce((a, b) => a + (parseFloat(b[col]) || 0), 0);
+        texto += ` | ${col}: ${total.toLocaleString('es-PE')}`;
+    });
+
+    document.getElementById("stats").innerText = texto;
+}
+
+function generarForm(valores = {}){
+    return columnas.map(col => `
+        <input id="input_${col}" class="swal2-input" placeholder="${col}" value="${valores[col] || ''}">
+    `).join('');
+}
+
+function agregarRegistro(){
+    if(columnas.length === 0){
+        Swal.fire("Primero importa un Excel", "Necesito los encabezados para crear el formulario", "info");
+        return;
+    }
+
+    Swal.fire({
+        title: "Nuevo Registro",
+        html: generarForm(),
+        focusConfirm: false,
+        preConfirm: () => {
+            const nuevo = {};
+            columnas.forEach(col => {
+                nuevo[col] = document.getElementById(`input_${col}`).value;
+            });
+            return nuevo;
+        }
+    }).then(r => {
+        if(r.isConfirmed){
+            datos.push(r.value);
+            guardar();
+            renderTable();
+        }
+    });
+}
+
+function editar(i){
+    Swal.fire({
+        title: "Editar",
+        html: generarForm(datos[i]),
+        focusConfirm: false,
+        preConfirm: () => {
+            const editado = {};
+            columnas.forEach(col => {
+                editado[col] = document.getElementById(`input_${col}`).value;
+            });
+            return editado;
+        }
+    }).then(r => {
+        if(r.isConfirmed){
+            datos[i] = r.value;
+            guardar();
+            renderTable();
+        }
+    });
+}
+
+function eliminarRegistro(i){
+    Swal.fire({
+        title: "¿Eliminar?",
+        text: "Esta acción no se puede deshacer",
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonText: "Sí, eliminar",
+        cancelButtonText: "Cancelar"
+    }).then(r => {
+        if(r.isConfirmed){
+            datos.splice(i,1);
+            guardar();
+            renderTable();
+        }
+    });
+}
+
+function limpiarTodo(){
+    Swal.fire({
+        title: "¿Borrar todo?",
+        text: "Se eliminarán todos los datos y columnas",
+        icon: "warning",
+        showCancelButton: true,
+        confirmButtonText: "Sí, borrar",
+        cancelButtonText: "Cancelar"
+    }).then(r => {
+        if(r.isConfirmed){
+            datos = [];
+            columnas = [];
+            localStorage.removeItem("inventarioMabel");
+            renderHeaders();
+            renderTable();
+        }
+    });
+}
+
+function exportarExcel(){
+    if(datos.length === 0){
+        Swal.fire("Vacío", "No hay datos para exportar", "warning");
+        return;
+    }
+    const ws = XLSX.utils.json_to_sheet(datos);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Datos");
+    const fecha = new Date().toISOString().slice(0,19).replace(/[:T]/g,"-");
+    XLSX.writeFile(wb, `respaldo_${fecha}.xlsx`);
+}
+
+function toggleTheme(){
+    document.body.classList.toggle("dark");
+}
+
+// Inicializar
+renderHeaders();
+renderTable();
+</script>
+</body>
+</html>
